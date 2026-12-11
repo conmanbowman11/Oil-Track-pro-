@@ -158,6 +158,21 @@ export function useUpdatePart() {
   });
 }
 
+// Cross reference: put a set of parts in the same group (or take them
+// out of any group with xref_group = null) in one update.
+export function useSetPartsXrefGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ part_ids, xref_group }: { part_ids: string[]; xref_group: string | null }) => {
+      if (part_ids.length === 0) return;
+      const supabase = createClient();
+      const { error } = await supabase.from('parts_catalog').update({ xref_group }).in('part_id', part_ids);
+      if (error) throw error;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['parts'] }),
+  });
+}
+
 export function useDeletePart() {
   const qc = useQueryClient();
   return useMutation({

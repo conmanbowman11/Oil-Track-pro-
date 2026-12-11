@@ -25,6 +25,7 @@ import {
   useParts,
   useCreatePart,
   useUpdatePart,
+  useSetPartsXrefGroup,
   useEngines,
   useCreateEngine,
   useUpdateEngine,
@@ -60,6 +61,8 @@ import {
   recalculatePartLine,
   workOrderPartsSavings,
   workOrderHasDiscountLines,
+  xrefCheapest,
+  xrefPriceOf,
 } from '@/lib/calculations';
 import type {
   Customer,
@@ -706,12 +709,66 @@ function EngineForm({ initial, onSaveAsync, onClose }: { initial: Partial<Engine
 // =============================================
 // PART FORM
 // =============================================
-function PartForm({ initial, standardDiscount = 6, onSaveAsync, onClose }: { initial: Partial<Part> | null; standardDiscount?: number; onSaveAsync: (p: Partial<Part>) => Promise<void>; onClose: () => void }) {
+// Cross reference changes made in the part form, applied when it's saved
+interface NewXrefPart { key: string; part_number: string; manufacturer: string; cost: number; retail_price: number }
+interface XrefPlan {
+  linkedIds: string[];   // existing parts that are the same filter as this one
+  droppedIds: string[];  // parts taken out of the cross reference in this form
+  newParts: NewXrefPart[]; // brand-new catalog parts to add as cross references
+}
+
+function PartForm({ initial, allParts = [], standardDiscount = 6, onSaveAsync, onClose }: { initial: Partial<Part> | null; allParts?: Part[]; standardDiscount?: number; onSaveAsync: (p: Partial<Part>, xref: XrefPlan) => Promise<void>; onClose: () => void }) {
   const [form, setForm] = useState<Partial<Part>>(initial || { part_number: '', description: '', manufacturer: 'CAT', category: 'Other', retail_price: 0, cost: 0, supplier: 'CAT', notes: '', active: true, retail_verified: false, no_discount: false });
   const sellAtStd = discountedPrice(form.retail_price || 0, partDiscountPct(form, standardDiscount));
   const margin = round2(sellAtStd - (form.cost || 0));
+
+  // ── Cross reference ──
+  const selfId = initial?.part_id;
+  const partById = useMemo(() => { const m: Record<string, Part> = {}; for (const p of allParts) m[p.part_id] = p; return m; }, [allParts]);
+  const [linkedIds, setLinkedIds] = useState<string[]>(() =>
+    initial?.xref_group ? allParts.filter(p => p.xref_group === initial.xref_group && p.part_id !== selfId).map(p => p.part_id) : []);
+  const [droppedIds, setDroppedIds] = useState<string[]>([]);
+  const [newXrefs, setNewXrefs] = useState<NewXrefPart[]>([]);
+  const [xrefSearch, setXrefSearch] = useState('');
+  const [showNewXref, setShowNewXref] = useState(false);
+  const [xDraft, setXDraft] = useState({ part_number: '', manufacturer: 'Donaldson', cost: 0, retail_price: 0 });
+  const xrefResults = useMemo(() => {
+    const q = xrefSearch.trim().toLowerCase();
+    if (!q) return [];
+    return allParts.filter(p => p.part_id !== selfId && !linkedIds.includes(p.part_id) && (
+      (p.part_number || '').toLowerCase().includes(q) ||
+      (p.description || '').toLowerCase().includes(q) ||
+      (p.manufacturer || '').toLowerCase().includes(q))).slice(0, 30);
+  }, [allParts, xrefSearch, selfId, linkedIds]);
+  // Linking a part that already has cross references brings its whole group along
+  const linkPart = (p: Part) => {
+    const ids = p.xref_group ? allParts.filter(x => x.xref_group === p.xref_group && x.part_id !== selfId).map(x => x.part_id) : [p.part_id];
+    setLinkedIds(prev => Array.from(new Set([...prev, ...ids])));
+    setDroppedIds(prev => prev.filter(id => !ids.includes(id)));
+    setXrefSearch('');
+  };
+  const unlinkPart = (id: string) => {
+    setLinkedIds(prev => prev.filter(x => x !== id));
+    setDroppedIds(prev => Array.from(new Set([...prev, id])));
+  };
+  const addNewXref = () => {
+    if (!xDraft.part_number.trim()) return;
+    setNewXrefs(prev => [...prev, { key: `${Date.now()}-${prev.length}`, ...xDraft, part_number: xDraft.part_number.trim() }]);
+    setXDraft({ part_number: '', manufacturer: xDraft.manufacturer, cost: 0, retail_price: 0 });
+    setShowNewXref(false);
+  };
+  type XRow = { key: string; part_number: string; manufacturer: string; cost: number; retail_price: number; kind: 'self' | 'linked' | 'new'; inCatalog: boolean };
+  const xrows: XRow[] = [
+    { key: 'self', part_number: form.part_number || '(this part)', manufacturer: form.manufacturer || '', cost: Number(form.cost) || 0, retail_price: Number(form.retail_price) || 0, kind: 'self', inCatalog: true },
+    ...linkedIds.map(id => partById[id]).filter(Boolean).map(p => ({ key: p.part_id, part_number: p.part_number, manufacturer: p.manufacturer, cost: Number(p.cost) || 0, retail_price: Number(p.retail_price) || 0, kind: 'linked' as const, inCatalog: true })),
+    ...newXrefs.map(n => ({ key: n.key, part_number: n.part_number, manufacturer: n.manufacturer, cost: n.cost, retail_price: n.retail_price, kind: 'new' as const, inCatalog: false })),
+  ];
+  const cheapest = xrows.length > 1 ? xrefCheapest(xrows) : null;
+  const selfPrice = cheapest ? xrefPriceOf(xrows[0], cheapest.by) : 0;
+  const xSmall = { padding: '5px 8px', fontSize: 12, background: 'var(--bg)', border: '1px solid var(--bd)', borderRadius: 4, color: 'var(--tx)', outline: 'none' };
+
   return (
-    <ModalShell title={initial?.part_id ? 'Edit Part' : 'Add Part'} onClose={onClose} onSave={() => onSaveAsync(form)} saveDisabled={!form.part_number || !form.description}>
+    <ModalShell title={initial?.part_id ? 'Edit Part' : 'Add Part'} onClose={onClose} onSave={() => onSaveAsync(form, { linkedIds, droppedIds, newParts: newXrefs })} saveDisabled={!form.part_number || !form.description}>
       <div className="fr">
         <div className="fld"><label>Part Number</label><input value={form.part_number || ''} onChange={e => setForm(p => ({ ...p, part_number: e.target.value }))} autoFocus /></div>
         <div className="fld"><label>Manufacturer</label>
@@ -754,6 +811,84 @@ function PartForm({ initial, standardDiscount = 6, onSaveAsync, onClose }: { ini
         Active (uncheck to hide from new filter orders)
       </label>
       <div className="fld"><label>Notes</label><textarea value={form.notes || ''} onChange={e => setForm(p => ({ ...p, notes: e.target.value }))} /></div>
+
+      {/* ── Cross reference ── */}
+      <div style={{ borderTop: '1px solid var(--bd2)', paddingTop: 12, marginTop: 4 }}>
+        <label style={{ display: 'block', fontSize: 10.5, fontWeight: 600, color: 'var(--tx3)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '.04em' }}>⇄ Cross reference ({xrows.length - 1})</label>
+        <p style={{ fontSize: 11.5, color: 'var(--tx2)', margin: '0 0 8px' }}>The same filter from other brands (John Deere, Donaldson, Baldwin…). The cheapest one is marked.</p>
+        {xrows.length > 1 && (
+          <div className="tw" style={{ marginBottom: 8 }}>
+            <table>
+              <thead><tr><th>Brand</th><th>Part #</th><th>Cost</th><th>Retail</th><th></th></tr></thead>
+              <tbody>
+                {xrows.map(r => {
+                  const price = cheapest ? xrefPriceOf(r, cheapest.by) : 0;
+                  const isCheapest = !!cheapest && price > 0 && price === cheapest.min;
+                  return (
+                    <tr key={r.key} style={{ cursor: 'default', background: isCheapest ? 'var(--gn2)' : undefined }}>
+                      <td style={{ fontSize: 12 }}>{r.manufacturer}</td>
+                      <td className="m" style={{ fontWeight: 700 }}>{r.part_number}
+                        {r.kind === 'self' && <span style={{ fontSize: 10, color: 'var(--tx3)', fontWeight: 400, marginLeft: 6 }}>this part</span>}
+                        {r.kind === 'new' && <span className="tag tb" style={{ marginLeft: 6 }}>New</span>}
+                      </td>
+                      <td className="m">{r.cost > 0 ? formatMoney(r.cost) : '—'}</td>
+                      <td className="m">{r.retail_price > 0 ? formatMoney(r.retail_price) : '—'}</td>
+                      <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                        {isCheapest && <span className="tag tg" style={{ marginRight: 6 }}>Cheapest</span>}
+                        {r.kind === 'linked' && <button className="btn bs bg" title="Remove from cross reference (the part stays in your catalog)" onClick={() => unlinkPart(r.key)}>✕</button>}
+                        {r.kind === 'new' && <button className="btn bs bg" title="Don't add this part" onClick={() => setNewXrefs(prev => prev.filter(n => n.key !== r.key))}>✕</button>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {cheapest && selfPrice > cheapest.min && (
+          <p style={{ fontSize: 12, color: 'var(--gn)', fontWeight: 600, margin: '0 0 8px' }}>
+            A cross reference is {formatMoney(round2(selfPrice - cheapest.min))} cheaper {cheapest.by === 'cost' ? 'to buy' : 'at retail'} than this part.
+          </p>
+        )}
+        {cheapest?.by === 'retail' && <p style={{ fontSize: 11, color: 'var(--tx3)', margin: '0 0 8px' }}>Comparing retail because fewer than two parts have a cost entered.</p>}
+        <input type="text" value={xrefSearch} onChange={e => setXrefSearch(e.target.value)} placeholder="Link a part already in your catalog (search part #, description, brand)..." style={{ width: '100%', padding: '8px 12px', background: 'var(--bg)', border: '1px solid var(--bd)', borderRadius: 'var(--r)', fontSize: 13, fontFamily: "'Outfit',sans-serif", outline: 'none', marginBottom: 6 }} />
+        {xrefSearch.trim() && (
+          <div className="psearchres" style={{ marginBottom: 6 }}>
+            {xrefResults.length === 0 ? <div className="row" style={{ color: 'var(--tx3)', cursor: 'default' }}>No parts match. Use &quot;Add a new cross reference part&quot; below.</div> : (
+              xrefResults.map(p => (
+                <div key={p.part_id} className="row" onClick={() => linkPart(p)}>
+                  <span className="m" style={{ fontWeight: 700, minWidth: 90 }}>{p.part_number}</span>
+                  <span style={{ flex: 1 }}>{p.description}</span>
+                  <span className="tag tb">{p.manufacturer}</span>
+                  <span className="m" style={{ color: 'var(--tx2)' }}>{formatMoney(p.cost)}</span>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+        {!showNewXref ? (
+          <button className="btn bs" onClick={() => setShowNewXref(true)}>+ Add a new cross reference part</button>
+        ) : (
+          <div style={{ padding: 10, background: 'var(--bg)', borderRadius: 'var(--r)', border: '1px solid var(--bd2)' }}>
+            <p style={{ fontSize: 11.5, color: 'var(--tx2)', margin: '0 0 8px' }}>Adds this part to your catalog with the same description and category as this one.</p>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div><div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>Brand</div>
+                <select value={xDraft.manufacturer} onChange={e => setXDraft(d => ({ ...d, manufacturer: e.target.value }))} style={xSmall}>
+                  {SUPPLIERS.map(sp => <option key={sp} value={sp}>{sp}</option>)}
+                </select></div>
+              <div><div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>Part #</div>
+                <input value={xDraft.part_number} onChange={e => setXDraft(d => ({ ...d, part_number: e.target.value }))} style={{ ...xSmall, width: 110 }} /></div>
+              <div><div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>Cost</div>
+                <input type="number" step="0.01" inputMode="decimal" value={xDraft.cost || ''} onChange={e => setXDraft(d => ({ ...d, cost: Number(e.target.value) || 0 }))} style={{ ...xSmall, width: 80 }} /></div>
+              <div><div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>Retail</div>
+                <input type="number" step="0.01" inputMode="decimal" value={xDraft.retail_price || ''} onChange={e => setXDraft(d => ({ ...d, retail_price: Number(e.target.value) || 0 }))} style={{ ...xSmall, width: 80 }} /></div>
+              <button className="btn bs bp" disabled={!xDraft.part_number.trim()} onClick={addNewXref}>Add</button>
+              <button className="btn bs bg" onClick={() => setShowNewXref(false)}>Cancel</button>
+            </div>
+          </div>
+        )}
+        {(linkedIds.length > 0 || newXrefs.length > 0 || droppedIds.length > 0) && <p style={{ fontSize: 11, color: 'var(--tx3)', margin: '8px 0 0' }}>Cross reference changes are saved when you press Save.</p>}
+      </div>
     </ModalShell>
   );
 }
@@ -1075,6 +1210,7 @@ export default function OilTrackApp({ user }: { user: User }) {
   const { data: parts = [] } = useParts();
   const createPart = useCreatePart();
   const updatePart = useUpdatePart();
+  const setPartsXrefGroup = useSetPartsXrefGroup();
   const { data: engines = [] } = useEngines();
   const createEngine = useCreateEngine();
   const updateEngine = useUpdateEngine();
@@ -1130,6 +1266,7 @@ export default function OilTrackApp({ user }: { user: User }) {
   const [partsActive, setPartsActive] = useState<'active' | 'inactive' | 'all'>('active');
   const [partsNeedCheck, setPartsNeedCheck] = useState(false);
   const [partsNoDisc, setPartsNoDisc] = useState(false);
+  const [partsXrefView, setPartsXrefView] = useState(false);
   // Inventory page search
   const [invSearch, setInvSearch] = useState('');
   // Inventory add-item picker search
@@ -2955,18 +3092,38 @@ export default function OilTrackApp({ user }: { user: User }) {
     const q = partsSearch.trim().toLowerCase();
     const stdDisc = Number(company?.default_customer_discount_pct ?? 6);
     const needCheckCount = parts.filter(p => !p.retail_verified && p.active !== false).length;
+    // Cross reference groups (only groups with 2+ parts count)
+    const xrefGroups = new Map<string, Part[]>();
+    for (const p of parts) if (p.xref_group) xrefGroups.set(p.xref_group, [...(xrefGroups.get(p.xref_group) || []), p]);
+    for (const [g, list] of Array.from(xrefGroups.entries())) if (list.length < 2) xrefGroups.delete(g);
+    const xrefOf = (p: Part): Part[] => (p.xref_group ? xrefGroups.get(p.xref_group) || [] : []).filter(x => x.part_id !== p.part_id);
+    const matchesQ = (p: Part) =>
+      (p.part_number || '').toLowerCase().includes(q) ||
+      (p.description || '').toLowerCase().includes(q) ||
+      (p.manufacturer || '').toLowerCase().includes(q) ||
+      (p.supplier || '').toLowerCase().includes(q) ||
+      (p.category || '').toLowerCase().includes(q);
     const filtered = parts.filter(p =>
       (partsActive === 'all' || (partsActive === 'active' ? p.active !== false : p.active === false)) &&
       (partsCat === 'all' || p.category === partsCat) &&
       (!partsNeedCheck || !p.retail_verified) &&
       (!partsNoDisc || !!p.no_discount) &&
-      (!q ||
-        (p.part_number || '').toLowerCase().includes(q) ||
-        (p.description || '').toLowerCase().includes(q) ||
-        (p.manufacturer || '').toLowerCase().includes(q) ||
-        (p.supplier || '').toLowerCase().includes(q) ||
-        (p.category || '').toLowerCase().includes(q))
+      // Searching a part # also finds its cross references (e.g. a Donaldson # finds the CAT part)
+      (!q || matchesQ(p) || xrefOf(p).some(matchesQ))
     );
+    // Cheaper cross reference for a part, if one is cheaper than it
+    const cheaperXref = (p: Part): { part: Part; by: 'cost' | 'retail'; saves: number } | null => {
+      const others = xrefOf(p);
+      if (!others.length) return null;
+      const best = xrefCheapest([p, ...others]);
+      if (!best) return null;
+      const mine = xrefPriceOf(p, best.by);
+      if (!(mine > best.min)) return null;
+      const part = others.find(o => xrefPriceOf(o, best.by) === best.min);
+      return part ? { part, by: best.by, saves: round2(mine - best.min) } : null;
+    };
+    // Groups shown in the cross reference view: any group with a part that passes the filters
+    const shownGroups = Array.from(xrefGroups.entries()).filter(([, list]) => list.some(p => filtered.includes(p)));
     const cats = Array.from(new Set([...CATEGORIES, ...parts.map(p => p.category).filter(Boolean)]));
     const commitPart = async (p: Part, updates: Partial<Part>) => {
       try { await updatePart.mutateAsync({ part_id: p.part_id, updates }); }
@@ -3004,6 +3161,9 @@ export default function OilTrackApp({ user }: { user: User }) {
               <button className={`chip${partsNoDisc ? ' on' : ''}`} onClick={() => setPartsNoDisc(v => !v)} title="Show only parts that always sell at retail">
                 No-discount parts ({parts.filter(p => p.no_discount).length})
               </button>
+              <button className={`chip${partsXrefView ? ' on' : ''}`} onClick={() => setPartsXrefView(v => !v)} title="Show the same filter from different brands side by side, cheapest first">
+                ⇄ Cross reference ({xrefGroups.size})
+              </button>
               <select className="sort-sel" value={partsCat} onChange={e => setPartsCat(e.target.value)} aria-label="Filter by category">
                 <option value="all">All categories</option>
                 {cats.map(c => <option key={c} value={c}>{c}</option>)}
@@ -3019,6 +3179,66 @@ export default function OilTrackApp({ user }: { user: User }) {
         )}
         {parts.length === 0 ? (
           <div className="empty"><p>No parts yet. Add parts to use them in service templates and filter orders.</p></div>
+        ) : partsXrefView ? (
+          shownGroups.length === 0 ? (
+            <div className="empty"><p>{xrefGroups.size === 0
+              ? 'No cross references yet. Click a part to open it, then use the Cross reference section to link the same filter from other brands (John Deere, Donaldson, Baldwin…).'
+              : 'No cross references match these filters'}</p></div>
+          ) : (
+            <div>
+              {shownGroups.map(([gid, list]) => {
+                const best = xrefCheapest(list);
+                // Cheapest first; parts with no price go last
+                const sorted = [...list].sort((a, b) => {
+                  if (!best) return (a.manufacturer || '').localeCompare(b.manufacturer || '');
+                  const pa = xrefPriceOf(a, best.by) || Infinity, pb = xrefPriceOf(b, best.by) || Infinity;
+                  return pa - pb;
+                });
+                const cheapestPart = best ? sorted[0] : null;
+                const priciest = best ? [...sorted].reverse().find(x => xrefPriceOf(x, best.by) === best.max) : null;
+                const title = (cheapestPart || sorted[0]).description;
+                return (
+                  <div key={gid} style={{ border: '1px solid var(--bd)', borderRadius: 'var(--r)', marginBottom: 10, overflow: 'hidden' }}>
+                    <div style={{ padding: '8px 12px', background: 'var(--cd2)', borderBottom: '1px solid var(--bd2)', display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+                      <strong style={{ fontSize: 13 }}>{title}</strong>
+                      <span style={{ fontSize: 11, color: 'var(--tx2)' }}>{(cheapestPart || sorted[0]).category} · {list.length} parts</span>
+                    </div>
+                    <div className="tw">
+                      <table>
+                        <thead><tr><th>Brand</th><th>Part #</th><th>Cost</th><th>Retail</th><th>Sells for at {stdDisc}%</th><th></th></tr></thead>
+                        <tbody>
+                          {sorted.map(p => {
+                            const price = best ? xrefPriceOf(p, best.by) : 0;
+                            const isCheapest = !!best && price > 0 && price === best.min;
+                            return (
+                              <tr key={p.part_id} onClick={() => setModal({ t: 'editPart', d: p })} style={{ background: isCheapest ? 'var(--gn2)' : undefined, opacity: p.active === false ? 0.55 : 1 }}>
+                                <td style={{ fontSize: 12 }}>{p.manufacturer}</td>
+                                <td className="m" style={{ fontWeight: 700 }}>{p.part_number}</td>
+                                <td className="m">{Number(p.cost) > 0 ? formatMoney(p.cost) : '—'}</td>
+                                <td className="m">{Number(p.retail_price) > 0 ? formatMoney(p.retail_price) : '—'}</td>
+                                <td className="m">{Number(p.retail_price) > 0 ? formatMoney(discountedPrice(p.retail_price, partDiscountPct(p, stdDisc))) : '—'}{p.no_discount && <span className="tag nodisc" style={{ marginLeft: 6 }}>No discount</span>}</td>
+                                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                                  {isCheapest ? <span className="tag tg">Cheapest</span>
+                                    : best && price > 0 ? <span style={{ fontSize: 11, color: 'var(--rd)' }}>+{formatMoney(round2(price - best.min))}</span>
+                                    : null}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {best && cheapestPart && priciest && best.max > best.min && (
+                      <div style={{ padding: '6px 12px', fontSize: 11.5, color: 'var(--gn)', fontWeight: 600, borderTop: '1px solid var(--bd2)' }}>
+                        {cheapestPart.manufacturer} {cheapestPart.part_number} is {formatMoney(round2(best.max - best.min))} cheaper {best.by === 'cost' ? 'to buy' : 'at retail'} than {priciest.manufacturer} {priciest.part_number}
+                      </div>
+                    )}
+                    {!best && <div style={{ padding: '6px 12px', fontSize: 11, color: 'var(--tx3)', borderTop: '1px solid var(--bd2)' }}>Enter costs to see which one is cheapest.</div>}
+                  </div>
+                );
+              })}
+            </div>
+          )
         ) : filtered.length === 0 ? (
           <div className="empty"><p>No parts match these filters</p></div>
         ) : (
@@ -3029,10 +3249,15 @@ export default function OilTrackApp({ user }: { user: User }) {
               {filtered.map(p => {
                 // No-discount parts sell at retail, so their margin is retail − cost
                 const margin = round2(discountedPrice(p.retail_price, partDiscountPct(p, stdDisc)) - (Number(p.cost) || 0));
+                const xrefs = xrefOf(p);
+                const cheaper = cheaperXref(p);
                 return (
                 <tr key={p.part_id} onClick={() => setModal({ t: 'editPart', d: p })} style={{ opacity: p.active === false ? 0.55 : 1 }}>
                   <td className="m" style={{ fontWeight: 700 }}>{p.part_number}</td>
-                  <td>{p.description}{(p.manufacturer || p.no_discount) && <div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>{p.manufacturer}{p.no_discount && <span className="tag nodisc" style={{ marginLeft: 6 }}>No discount</span>}</div>}</td>
+                  <td>{p.description}{(p.manufacturer || p.no_discount) && <div style={{ fontSize: 10.5, color: 'var(--tx3)' }}>{p.manufacturer}{p.no_discount && <span className="tag nodisc" style={{ marginLeft: 6 }}>No discount</span>}</div>}
+                    {xrefs.length > 0 && <div style={{ fontSize: 10.5, color: 'var(--bl)' }} title={xrefs.map(x => `${x.manufacturer} ${x.part_number}`).join(', ')}>⇄ {xrefs.map(x => x.part_number).slice(0, 3).join(', ')}{xrefs.length > 3 ? ` +${xrefs.length - 3} more` : ''}</div>}
+                    {cheaper && <div style={{ fontSize: 10.5, color: 'var(--gn)', fontWeight: 600 }}>Cheaper: {cheaper.part.manufacturer} {cheaper.part.part_number} saves {formatMoney(cheaper.saves)}{cheaper.by === 'retail' ? ' (retail)' : ''}</div>}
+                  </td>
                   <td style={{ fontSize: 11, color: 'var(--tx2)' }}>{p.category}</td>
                   <td onClick={e => e.stopPropagation()}>
                     <LocalNumberInput value={Number(p.cost) || 0} step="0.01" ariaLabel={`Cost for ${p.part_number}`} onCommit={v => commitPart(p, { cost: v })} style={cellInput} />
@@ -3182,9 +3407,34 @@ export default function OilTrackApp({ user }: { user: User }) {
       }} />);
     }
     if (modal.t === 'addPart' || modal.t === 'editPart') {
-      return (<PartForm initial={modal.d || null} standardDiscount={Number(company?.default_customer_discount_pct ?? 6)} onClose={() => setModal(null)} onSaveAsync={async (form) => {
-        if (modal.t === 'addPart') { await createPart.mutateAsync(form); showToast('Part added'); }
-        else { await updatePart.mutateAsync({ part_id: (modal.d as Part).part_id, updates: form }); showToast('Part updated'); }
+      return (<PartForm initial={modal.d || null} allParts={parts} standardDiscount={Number(company?.default_customer_discount_pct ?? 6)} onClose={() => setModal(null)} onSaveAsync={async (form, xref) => {
+        const original = modal.t === 'editPart' ? (modal.d as Part) : undefined;
+        // Cross reference groups are set below, never from the form itself
+        const { xref_group: _xg, ...fields } = form;
+        const saved: Part = original
+          ? await updatePart.mutateAsync({ part_id: original.part_id, updates: fields })
+          : await createPart.mutateAsync(fields);
+        // New cross reference parts: same description + category as this part
+        const createdIds: string[] = [];
+        for (const n of xref.newParts) {
+          const np: Part = await createPart.mutateAsync({
+            part_number: n.part_number, manufacturer: n.manufacturer,
+            supplier: SUPPLIERS.includes(n.manufacturer) ? n.manufacturer : 'Other',
+            description: fields.description || '', category: fields.category || 'Other',
+            cost: n.cost, retail_price: n.retail_price, notes: '', active: true,
+            retail_verified: false, no_discount: n.manufacturer === 'John Deere',
+          });
+          createdIds.push(np.part_id);
+        }
+        const members = Array.from(new Set([saved.part_id, ...xref.linkedIds, ...createdIds]));
+        const oldGroup = original?.xref_group || null;
+        const oldMembers = oldGroup ? parts.filter(p => p.xref_group === oldGroup).map(p => p.part_id) : [];
+        const leaving = Array.from(new Set([...oldMembers, ...xref.droppedIds])).filter(id => !members.includes(id));
+        if (leaving.length) await setPartsXrefGroup.mutateAsync({ part_ids: leaving, xref_group: null });
+        if (members.length > 1) await setPartsXrefGroup.mutateAsync({ part_ids: members, xref_group: oldGroup || saved.part_id });
+        else if (oldGroup) await setPartsXrefGroup.mutateAsync({ part_ids: [saved.part_id], xref_group: null });
+        const xn = createdIds.length;
+        showToast(`${original ? 'Part updated' : 'Part added'}${xn ? ` (+${xn} cross reference part${xn === 1 ? '' : 's'})` : ''}`);
         setModal(null);
       }} />);
     }

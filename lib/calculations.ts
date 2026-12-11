@@ -122,6 +122,31 @@ export function partDiscountPct(part: { no_discount?: boolean | null } | null | 
   return part?.no_discount ? 0 : Number(customerDiscountPct) || 0;
 }
 
+// =============================================
+// CROSS REFERENCE: which brand is cheapest?
+// Compares what you pay (cost). If fewer than two of the parts have a
+// cost entered, compares retail instead. Returns null when there is
+// nothing to compare (fewer than two priced parts).
+// =============================================
+export interface CheapestResult {
+  by: 'cost' | 'retail';
+  min: number; // lowest price
+  max: number; // highest price
+}
+
+export function xrefCheapest(rows: { cost?: number | null; retail_price?: number | null }[]): CheapestResult | null {
+  const costs = rows.map(r => Number(r.cost) || 0).filter(v => v > 0);
+  if (costs.length >= 2) return { by: 'cost', min: Math.min(...costs), max: Math.max(...costs) };
+  const retails = rows.map(r => Number(r.retail_price) || 0).filter(v => v > 0);
+  if (retails.length >= 2) return { by: 'retail', min: Math.min(...retails), max: Math.max(...retails) };
+  return null;
+}
+
+// The price xrefCheapest compared for one part (0 = not priced).
+export function xrefPriceOf(row: { cost?: number | null; retail_price?: number | null }, by: 'cost' | 'retail'): number {
+  return by === 'cost' ? Number(row.cost) || 0 : Number(row.retail_price) || 0;
+}
+
 // Discount shown on a line: worked out from retail vs. the price charged,
 // so a hand-changed price still shows the real discount.
 export function effectiveDiscountPct(retail: number, price: number): number | null {

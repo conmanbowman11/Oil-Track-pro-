@@ -94,6 +94,9 @@ export interface Part {
   active: boolean;
   retail_verified: boolean; // real retail price confirmed
   no_discount: boolean; // always sell at full retail (e.g. John Deere)
+  // Cross reference: parts that share this id are the same filter from
+  // different brands (migration 007). null = no cross references.
+  xref_group: string | null;
   created_at: string;
   updated_at: string;
 }
