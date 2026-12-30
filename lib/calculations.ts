@@ -53,8 +53,10 @@ export function calculateWorkOrderTotals(args: {
   const total_retail = round2(subtotal_parts_oil + subtotal_fees + tax_amount);
   const total_cost = round2(parts_cost + oil_cost);
   const profit = round2(total_retail - total_cost);
-  const profit_margin_percent =
-    total_cost > 0 ? round2((profit / total_cost) * 100) : null;
+  // Percent of cost. With no cost there is no meaningful percent, so save
+  // null (never Infinity or NaN).
+  const margin = total_cost > 0 ? round2((profit / total_cost) * 100) : null;
+  const profit_margin_percent = Number.isFinite(margin) ? margin : null;
 
   return {
     subtotal_parts_oil,
@@ -98,6 +100,12 @@ export function recalculateOilTotals(oil: OilUsedSnapshot): OilUsedSnapshot {
 // ─── Format money for display ───
 export function formatMoney(n: number): string {
   return `$${n.toFixed(2)}`;
+}
+
+// ─── Format profit margin for display ───
+// Work orders with no cost have no margin percent.
+export function formatMargin(pct: number | null | undefined): string {
+  return pct != null && Number.isFinite(pct) ? `${pct.toFixed(1)}% margin` : 'no cost, margin n/a';
 }
 
 // ─── Format invoice number ───

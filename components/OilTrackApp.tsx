@@ -50,6 +50,7 @@ import {
 } from '@/lib/hooks';
 import {
   calculateWorkOrderTotals,
+  formatMargin,
   round2,
   formatMoney,
   formatInvoiceNumber,
@@ -2489,7 +2490,7 @@ export default function OilTrackApp({ user }: { user: User }) {
           <div className="cr"><span>Tax ({wo.tax_rate_percent}%)</span><span className="m">{formatMoney(wo.tax_amount)}</span></div>
           <div className="cr tot"><span>TOTAL</span><span className="m">{formatMoney(wo.total_retail)}</span></div>
           <div className="cr no-print" style={{ color: 'var(--gn)', fontSize: 11, marginTop: 4 }}>
-            <span>Profit ({wo.profit_margin_percent?.toFixed(1) || '0'}% margin)</span>
+            <span>Profit ({formatMargin(wo.profit_margin_percent)})</span>
             <span className="m">{formatMoney(wo.profit)}</span>
           </div>
         </div>
